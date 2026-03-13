@@ -1,0 +1,94 @@
+# 交接文档：CLAUDE.md 工厂系统
+
+## 1. 核心需求（一句话）
+
+构建一个两层架构的提示词工厂：Layer 1 是 claude.ai 网页端的元提示词，通过分步对话为任意技术项目生成项目级 CLAUDE.md；Layer 2 是生成的 CLAUDE.md 本身，放进项目根目录后驱动 Claude Code 进行开发，并支持生成包含 Claude Code 监督 Codex 执行的双 Agent 协作模式。
+
+## 2. 当前方案架构
+
+### 两层结构
+
+- **Layer 1（claude.ai 端）**：XML 格式的 System Prompt，4 个 Phase 分步流程：
+  - Phase 1: 项目背景锁定（技术栈/环境/约束/工作流偏好）
+  - Phase 2: 资源与架构锚定（联网搜索官方文档 + 目录结构建议 + MCP 建议）
+  - Phase 3: CLAUDE.md 核心内容生成（8 个标准 section，150 行上限）
+  - Phase 4: 最终交付（CLAUDE.md + @引用子文件 + commands + hooks + 初始化命令）
+
+- **Layer 2（Claude Code 端）**：生成的 CLAUDE.md，标准 section 包括 Project Overview / Commands / Architecture / Code Conventions / Workflows / Key References / Boundaries / Terminology
+
+### 关键设计决策及原因
+
+| 决策 | 原因 |
+|------|------|
+| Phase 从原版的 5 步砍到 4 步 | 原版 Phase 5 是"XML 封装"，产物已从嵌套 XML prompt 变成 Markdown CLAUDE.md，不需要拼装步骤 |
+| 去掉硬口令锁（原版要求输入"确认 Phase X"） | Claude 指令遵循度比 Gemini 高，自然语言确认即可，硬口令增加摩擦 |
+| 去掉"语法纯净化锁"（原版防 URL 被 Markdown 包裹） | 这是 Gemini 特异性 bug 的补丁，Claude 不存在此问题 |
+| 150 行上限 + @引用机制 | CLAUDE.md 进入每次会话的 context window，是稀缺资源；详细规范放子文件按需加载 |
+| 每条指令必须具体可执行 | 禁止"保持代码整洁"这种模糊表述，Claude Code 需要可操作的约束 |
+
+### 双 Agent 扩展方向（基于 Rosetears520 的方案）
+
+用户研究了一套 Claude Code(Supervisor) + Codex(Worker) 的工作流，核心机制：
+- **双账本**：tasks.md（执行层，细粒度，Worker 只能写 BUNDLE 行）+ feature_list.json（管理层，粗粒度，Worker 完全禁写）
+- **证据包**：Worker 完成任务后必须交付 auto_test_openspec/ 目录下的可复现验证包（run.sh / task.md / 截图）
+- **确权流程**：Supervisor 亲自运行验证包 → 通过后才勾选 tasks.md → 更新 feature_list.json → git commit → 写 progress.txt
+- **异常处理**：Supervisor 用 Context7 / 浏览器搜索 MCP 自主排障
+- **GUI 验收**：通过 playwright-mcp 驱动浏览器截图取证
+
+目标是让 Layer 1 元提示词能判断项目是否需要双 Agent 模式，如果需要则生成包含上述机制的 CLAUDE.md。
+
+## 3. 进度状态
+
+### ✅ 已完成
+- Layer 1 元提示词 v1.0（文件：Layer1_MetaPrompt_claude-ai.md）
+- Layer 2 模板示例 v1.0，以 n8n+飞书直播复盘系统为 case（文件：Layer2_CLAUDE-md_Template_Example.md）
+- 对用户原版 Gemini 提示词的完整评审（优点 + 4 个结构性问题）
+- 对 Rosetears520 双 Agent 方案的架构评审（评分 + 3 个结构性问题诊断）
+
+### 🔄 进行中
+- 双 Agent 工作流的 3 个 skill 文件细节审查（用户将下载仓库到本地由 Claude Code 读取）
+  - `.claude/skills/openspec-unblock-research/` — Supervisor 卡点研究 skill
+  - `.codex/skills/openspec-feature-list/` — 生成 feature_list.json 的 skill
+  - `.codex/skills/openspec-change-interviewer/` — 采访式需求对齐 skill
+  - 仓库地址：https://github.com/Rosetears520/aili-notes/tree/main/workflows/claudecode_openspec_codex/skills/
+
+### ❌ 待处理
+1. **读取并分析上述 3 个 skill 的 SKILL.md 内容**，评估其设计质量和可复用性
+2. **Layer 1 元提示词扩展**：在 Phase 1 增加"是否需要双 Agent 协作"的判断分支；Phase 3 增加 Supervisor-Worker 模式的 CLAUDE.md 生成模板
+3. **补丁：上下文管理机制**——给 Supervisor 的 monitor command 加入 /compact 压缩点，每完成一个任务验收循环后压缩 context，只保留下一个待执行任务信息
+4. **补丁：GUI 验收分层**——playwright 断言脚本做 DOM 级判断（主判据），playwright-mcp 截图做补充证据（辅判据），不能只靠截图
+5. **端到端集成测试**：拿真实项目跑 Layer 1 生成 CLAUDE.md → 放入项目 → Claude Code 读取并执行
+
+## 4. 踩过的坑 / 否定过的方向
+
+- **❌ 硬口令状态机锁**：原版要求用户输入"确认 Phase 1"才能跳转，在 Claude 生态中不必要且增加摩擦，已替换为自然确认
+- **❌ 优先级层级声明（Tier 1 > Tier 2 > Tier 3）**：这种元声明对 LLM 没有实际约束力，真正有效的是具体可操作的规则，已去掉抽象层级改用具体指令
+- **❌ XML 深度嵌套**：原版 XML 包 XML 模板 + 大量 Description/Objective 元标签，信噪比低；Claude 更受益于简洁清晰指令
+- **❌ Gemini 特异性补丁全部去掉**：URL 格式自检、Markdown 剥离、语法纯净化锁——这些都是防 Gemini 坏习惯的，Claude 不需要
+- **⚠️ OpenSpec 版本锁定 0.21.0 是脆弱依赖**：新版本 OpenSpec 已重构为 OPSX 工作流（skill 触发），旧版随时可能因依赖链断裂而安装失败。用户知晓此风险但暂未处理
+- **⚠️ 双 Agent 方案中 Supervisor 的 context 溢出未解决**：monitor command 跑 10+ 任务的 change 会撑爆 Claude Code 上下文，需要在每个验收循环后加 /compact 压缩点
+- **⚠️ playwright-mcp 截图做 GUI 验收的唯一判据不可靠**：视觉理解对细节判断（如样式是否正确）误判率高，需要拆成 DOM 断言（主）+ 截图（辅）两层
+
+## 5. 下一步立即要做的事
+
+**第一步**：读取用户下载到本地的 Rosetears520 仓库中的 3 个 skill 文件夹内容：
+```
+workflows/claudecode_openspec_codex/skills/.claude/skills/openspec-unblock-research/
+workflows/claudecode_openspec_codex/skills/.codex/skills/openspec-feature-list/
+workflows/claudecode_openspec_codex/skills/.codex/skills/openspec-change-interviewer/
+```
+逐个读取 SKILL.md，分析每个 skill 的触发条件、指令结构、输入输出格式、与双账本机制的交互方式。
+
+**第二步**：基于 skill 分析结果，扩展 Layer 1 元提示词：
+- Phase 1 增加"单 Agent / 双 Agent 协作"模式选择
+- Phase 3 增加 Supervisor-Worker 模式的 CLAUDE.md 生成模板（含 tasks.md 格式规范、feature_list.json schema、monitor command、证据包目录结构）
+
+**第三步**：补上三个已诊断的结构性问题补丁（context 压缩点 / GUI 验收分层 / OpenSpec 版本策略）
+
+---
+
+*用户背景：25 岁，从直播电商场控转型独立 AI 开发者/系统架构师，核心项目是 n8n+飞书的直播复盘系统。自定义为产品经理/架构师角色（定义需求+审查输出，AI 执行代码）。偏好：中文交流、分析深度、结构透明、不要空话。*
+
+
+
+
